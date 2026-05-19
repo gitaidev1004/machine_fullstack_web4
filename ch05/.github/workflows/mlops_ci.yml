@@ -1,0 +1,134 @@
+name: MLOps CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  # ─── 1단계: 코드 품질 검사 및 단위 테스트 ───────────────────────
+  test:
+    name: 테스트 및 품질 검사
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: mldb
+          POSTGRES_USER: mluser
+          POSTGRES_PASSWORD: mlpassword
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: 코드 체크아웃
+        uses: actions/checkout@v4
+
+      - name: Python ${{ env.PYTHON_VERSION }} 설정
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: 의존성 설치
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-cov
+
+      - name: DB 스키마 초기화
+        env:
+          PGPASSWORD: mlpassword
+        run: |
+          psql -h localhost -U mluser -d mldb -f db/schema_mlops.sql
+
+      - name: 단위 테스트 실행
+        env:
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_NAME: mldb
+          DB_USER: mluser
+          DB_PASS: mlpassword
+        run: |
+          pytest tests/ -v --cov=. --cov-report=xml
+
+      - name: 커버리지 업로드
+        uses: codecov/codecov-action@v4
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          file: coverage.xml
+
+  # ─── 2단계: 모델 재학습 (main 브랜치 push 시만) ─────────────────
+  retrain:
+    name: 모델 재학습 및 레지스트리 등록
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - name: 코드 체크아웃
+        uses: actions/checkout@v4
+
+      - name: Python 설정
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: 의존성 설치
+        run: pip install -r requirements.txt
+
+      - name: 모델 재학습
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+          DB_HOST:             ${{ secrets.DB_HOST }}
+          DB_PORT:             ${{ secrets.DB_PORT }}
+          DB_NAME:             ${{ secrets.DB_NAME }}
+          DB_USER:             ${{ secrets.DB_USER }}
+          DB_PASS:             ${{ secrets.DB_PASS }}
+        run: python mlops/pipelines/retrain.py
+
+      - name: 성능 검증 및 Staging 자동 승격
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+        run: python mlops/registry/select_best_model.py
+
+  # ─── 3단계: Docker 이미지 빌드 및 배포 ───────────────────────────
+  deploy:
+    name: 도커 빌드 및 배포
+    needs: retrain
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: 코드 체크아웃
+        uses: actions/checkout@v4
+
+      - name: Docker Hub 로그인
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Docker 이미지 빌드 및 푸시
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/mlops-api:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/mlops-api:${{ github.sha }}
+
+      - name: 배포 완료 알림
+        run: |
+          echo "✅ 배포 완료: ${{ github.sha }}"

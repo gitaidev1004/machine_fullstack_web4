@@ -1,0 +1,71 @@
+version: "3.9"
+
+# ============================================================
+#  6장. 벡터 검색 기반 AI 추천 시스템 - Docker Compose
+#  사용법: docker compose up -d
+# ============================================================
+
+services:
+
+  # ── PostgreSQL + pgvector
+  pgvector:
+    image: pgvector/pgvector:pg16
+    container_name: ml-pgvector
+    environment:
+      POSTGRES_DB:       vectordb
+      POSTGRES_USER:     mluser
+      POSTGRES_PASSWORD: mlpassword
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgvector_data:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mluser -d vectordb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ── Redis (임베딩 캐시)
+  redis:
+    image: redis:7-alpine
+    container_name: ml-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+  # ── FastAPI 애플리케이션 (선택 사항 - 로컬 실행 시 주석 처리)
+  # api:
+  #   build: .
+  #   container_name: ml-api
+  #   ports:
+  #     - "8000:8000"
+  #   environment:
+  #     DB_HOST:     pgvector
+  #     DB_PORT:     5432
+  #     DB_NAME:     vectordb
+  #     DB_USER:     mluser
+  #     DB_PASS:     mlpassword
+  #     REDIS_HOST:  redis
+  #     REDIS_PORT:  6379
+  #   depends_on:
+  #     pgvector:
+  #       condition: service_healthy
+  #     redis:
+  #       condition: service_healthy
+  #   volumes:
+  #     - .:/app
+  #   command: uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
+
+volumes:
+  pgvector_data:
+  redis_data:

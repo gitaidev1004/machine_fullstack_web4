@@ -1,0 +1,15 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+model/saved/*.joblib
+model/saved/*.pt
+model/saved/*.bin
+model/saved/*.npy
+data/raw/
+data/processed/
+*.egg-info/
+dist/
+build/
+.DS_Store
